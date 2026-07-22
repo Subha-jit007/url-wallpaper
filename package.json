@@ -1,0 +1,19 @@
+{
+  "name": "url-wallpaper",
+  "version": "1.0.0",
+  "description": "Turn any website into a live, interactive Windows desktop wallpaper.",
+  "main": "main.js",
+  "bin": {
+    "url-wallpaper": "cli.js"
+  },
+  "scripts": {
+    "start": "electron ."
+  },
+  "keywords": ["wallpaper", "electron", "windows", "desktop", "live-wallpaper"],
+  "author": "Subhajit Mahata",
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "electron": "^43.2.0"
+  }
+}
