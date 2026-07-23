@@ -1,3 +1,12 @@
-node_modules/
+# Build output
+bin/
+obj/
 dist/
+
+# Logs
 *.log
+
+# User-specific / IDE
+.vs/
+*.user
+*.suo
