@@ -39,6 +39,18 @@ npm install
 npm start -- --url=https://your-site.com
 ```
 
+**Easiest (Windows, no terminal):**
+```
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+This installs dependencies if needed and drops a **URL Wallpaper** shortcut on
+your desktop. Double-click it to start (launches with no console window). You
+can also just double-click **`Start Wallpaper.bat`** in the folder.
+
+**Black wallpaper on a dual-GPU laptop?** Set `"disableGpu": true` in
+`%APPDATA%\url-wallpaper\config.json`, or launch with `--disable-gpu`. That
+forces software compositing and fixes the reparented-window black screen.
+
 Once running, a tray icon appears (bottom-right, may be under the hidden
 icons arrow). Right-click it to:
 - change the wallpaper URL
@@ -56,12 +68,19 @@ The app remembers your URL and re-applies it automatically on next login.
 2. `embed.ps1` sends the desktop `Progman` window the undocumented
    `0x052C` message, which asks it to spawn a `WorkerW` window behind the
    desktop icons.
-3. On Windows builds where that `WorkerW` still exists, the Electron window
-   gets reparented into it with `SetParent`, the classic wallpaper trick.
-4. On newer builds where Explorer keeps the icon view (`SHELLDLL_DefView`)
-   directly inside `Progman` with no separate `WorkerW`, the script instead
-   reparents into `Progman` itself and pushes the window to the bottom of
-   the z-order with `SetWindowPos`, so icons stay on top and clickable.
+3. The script enumerates top-level windows and picks the **empty `WorkerW`**
+   (a `WorkerW` with no `SHELLDLL_DefView` child) — that's the layer painted
+   *behind* the icons. The Electron window is `SetParent`-ed into it, sized to
+   the full screen via `GetSystemMetrics`, and pushed to the bottom of the
+   z-order, so the desktop icons stay on top and clickable.
+4. On builds where no separate `WorkerW` exists, it falls back to reparenting
+   into `Progman` directly (again at the bottom of the z-order) rather than
+   into the icon host, which keeps the icons visible.
+
+The Electron window title is pinned to `url-wallpaper-host` (the loaded page's
+`<title>` is prevented from overwriting it) so the embed script can reliably
+find the window every time. A single-instance lock stops duplicate hosts, and
+the embed retries a few times to survive slow logins.
 
 ## Limitations
 

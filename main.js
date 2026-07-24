@@ -7,11 +7,37 @@ const os = require("os");
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
 const WINDOW_TITLE = "url-wallpaper-host";
 
+// Only one wallpaper host at a time. A second launch just hands its URL to the
+// running instance instead of spawning a duplicate (which caused the cache
+// "Access is denied" errors and two windows fighting over the desktop).
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_e, argv) => {
+    const passed = argv.find((a) => a.startsWith("--url="));
+    if (passed) setUrl(passed.slice("--url=".length));
+    if (win) embedAsWallpaper();
+  });
+}
+
 function loadConfig() {
   try {
     return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8"));
   } catch {
-    return { url: "https://subhajitmahata.vercel.app", reloadMinutes: 0 };
+    return { url: "https://subhajitmahata.vercel.app", reloadMinutes: 0, disableGpu: false };
+  }
+}
+
+// Some machines (notably dual-GPU laptops) render a black wallpaper when the
+// Chromium window is reparented into WorkerW. Passing --disable-gpu / config
+// disableGpu:true forces software compositing and fixes it. Cheap safety net.
+{
+  const cfg = loadConfig();
+  if (cfg.disableGpu || process.argv.includes("--disable-gpu")) {
+    app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch("disable-gpu");
+    app.commandLine.appendSwitch("disable-gpu-compositing");
   }
 }
 
@@ -23,17 +49,25 @@ let win = null;
 let tray = null;
 let reloadTimer = null;
 
-function embedAsWallpaper() {
+function embedAsWallpaper(attempt = 1) {
+  const MAX_ATTEMPTS = 4;
   const script = path.join(__dirname, "embed.ps1");
   execFile(
     "powershell.exe",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-WindowTitle", WINDOW_TITLE],
     (err, stdout, stderr) => {
-      if (err) {
-        console.error("embed failed:", err, stderr);
+      const out = (stdout || "").trim();
+      const ok = !err && out.startsWith("OK");
+      if (ok) {
+        console.log(out);
         return;
       }
-      console.log(stdout.trim());
+      // The WorkerW layer isn't always ready on the first try (slow shells,
+      // fresh logins). Retry with backoff before giving up.
+      console.error(`embed attempt ${attempt} failed:`, out || err, stderr || "");
+      if (attempt < MAX_ATTEMPTS) {
+        setTimeout(() => embedAsWallpaper(attempt + 1), attempt * 700);
+      }
     }
   );
 }
@@ -64,10 +98,24 @@ function createWindow(url) {
   });
 
   win.setMenuBarVisibility(false);
+
+  // Keep the OS window title fixed to WINDOW_TITLE. Otherwise the loaded page's
+  // <title> overwrites it and embed.ps1 can't reliably find the window to
+  // reparent (this was the intermittent "could not find window" failure).
+  win.on("page-title-updated", (e) => e.preventDefault());
+
   win.loadURL(url);
 
   win.webContents.on("did-finish-load", () => {
-    setTimeout(embedAsWallpaper, 500);
+    setTimeout(() => embedAsWallpaper(), 500);
+  });
+
+  // Re-embed if the display arrangement or resolution changes (unplugging a
+  // monitor, DPI change) — otherwise the window detaches and floats.
+  screen.on("display-metrics-changed", () => {
+    const p = screen.getPrimaryDisplay().workAreaSize;
+    if (win) win.setBounds({ x: 0, y: 0, width: p.width, height: p.height });
+    setTimeout(() => embedAsWallpaper(), 300);
   });
 
   win.webContents.on("did-fail-load", (_e, code, desc) => {
