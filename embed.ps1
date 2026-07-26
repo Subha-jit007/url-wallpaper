@@ -76,7 +76,10 @@ function Find-HwndByTitle($title) {
 
 # 1. Ask Progman to spawn the wallpaper WorkerW behind the desktop icons.
 #    0x052C is undocumented; both wParam forms are sent so it works across Win10/Win11 builds.
-$progman = [WallpaperWin32]::FindWindow("Progman", $null)
+# NOTE: [NullString]::Value, not $null — PowerShell marshals $null to "" for a
+# [string] parameter, and FindWindow("Progman", "") matches only an empty-titled
+# window, so this silently returned 0 and killed the 0x052C spawn + fallback.
+$progman = [WallpaperWin32]::FindWindow("Progman", [NullString]::Value)
 $dummy = [IntPtr]::Zero
 [WallpaperWin32]::SendMessageTimeout($progman, 0x052C, [IntPtr]::Zero, [IntPtr]::Zero, 0, 1000, [ref]$dummy) | Out-Null
 [WallpaperWin32]::SendMessageTimeout($progman, 0x052C, [IntPtr]0xD, [IntPtr]0x1, 0, 1000, [ref]$dummy) | Out-Null
@@ -87,24 +90,39 @@ Start-Sleep -Milliseconds 400
 #    - $defViewHost : the window that OWNS the desktop icons (has a SHELLDLL_DefView child)
 #    - $wallpaperWorkerW : a TOP-LEVEL "WorkerW" that has NO SHELLDLL_DefView child.
 #      That empty WorkerW is painted BEHIND the icons -> parenting into it keeps icons on top.
+#      It is NOT simply "the first WorkerW with no DefView child": this machine
+#      has a dozen top-level WorkerWs (133x38 placeholders owned by explorer,
+#      ShellHost, RuntimeBroker...). Picking the first one embedded us into
+#      ShellHost's placeholder and nothing ever showed. The real wallpaper layer
+#      is the WorkerW that sits IMMEDIATELY AFTER the DefView host in z-order.
 $script:defViewHost = [IntPtr]::Zero
 $script:wallpaperWorkerW = [IntPtr]::Zero
 
+$script:defView = [IntPtr]::Zero
+
 $enumCallback = {
     param($hWnd, $lParam)
-    $cls = New-Object System.Text.StringBuilder 64
-    [WallpaperWin32]::GetClassName($hWnd, $cls, 64) | Out-Null
-    $shellView = [WallpaperWin32]::FindWindowEx($hWnd, [IntPtr]::Zero, "SHELLDLL_DefView", $null)
-    if ($shellView -ne [IntPtr]::Zero) {
+    $shellView = [WallpaperWin32]::FindWindowEx($hWnd, [IntPtr]::Zero, "SHELLDLL_DefView", [NullString]::Value)
+    if ($shellView -ne [IntPtr]::Zero -and $script:defViewHost -eq [IntPtr]::Zero) {
         $script:defViewHost = $hWnd
-    }
-    elseif ($cls.ToString() -eq "WorkerW" -and $script:wallpaperWorkerW -eq [IntPtr]::Zero) {
-        # a top-level WorkerW with no icon view = the empty wallpaper layer
-        $script:wallpaperWorkerW = $hWnd
+        $script:defView = $shellView
+        # sibling WorkerW directly after the icon host = the empty wallpaper layer
+        $script:wallpaperWorkerW = [WallpaperWin32]::FindWindowEx([IntPtr]::Zero, $hWnd, "WorkerW", [NullString]::Value)
+        return $false
     }
     return $true
 }
 [WallpaperWin32]::EnumWindows($enumCallback, [IntPtr]::Zero) | Out-Null
+
+# Sanity-check the candidate: a genuine wallpaper WorkerW covers the screen.
+# Reject the tiny placeholder WorkerWs so we fall through to the Progman path.
+if ($script:wallpaperWorkerW -ne [IntPtr]::Zero) {
+    $wr = New-Object WallpaperWin32+RECT
+    [WallpaperWin32]::GetWindowRect($script:wallpaperWorkerW, [ref]$wr) | Out-Null
+    if (($wr.Right - $wr.Left) -lt ([WallpaperWin32]::GetSystemMetrics(0) / 2)) {
+        $script:wallpaperWorkerW = [IntPtr]::Zero
+    }
+}
 
 Start-Sleep -Milliseconds 200
 $ourWindow = Find-HwndByTitle $WindowTitle
@@ -140,8 +158,16 @@ $h = [WallpaperWin32]::GetSystemMetrics(1)
 if ($w -le 0 -or $h -le 0) { $w = 1920 ; $h = 1080 }
 [WallpaperWin32]::MoveWindow($ourWindow, 0, 0, $w, $h, $true) | Out-Null
 
-# Force our window to the BOTTOM so the desktop icons (SHELLDLL_DefView) render on top.
-[WallpaperWin32]::SetWindowPos($ourWindow, [WallpaperWin32]::HWND_BOTTOM, 0, 0, 0, 0,
+# Z-order: get under the icons WITHOUT getting under the static-wallpaper layer.
+# HWND_BOTTOM alone was wrong on the Progman path: Progman also owns an opaque
+# full-screen child that paints the classic wallpaper bitmap, so bottom-most
+# meant permanently hidden behind it. Insert directly BELOW SHELLDLL_DefView
+# instead -> icons stay on top, static wallpaper stays underneath us.
+$zAnchor = [WallpaperWin32]::HWND_BOTTOM
+if ($script:defView -ne [IntPtr]::Zero -and $parent -eq $progman) {
+    $zAnchor = $script:defView
+}
+[WallpaperWin32]::SetWindowPos($ourWindow, $zAnchor, 0, 0, 0, 0,
     ([WallpaperWin32]::SWP_NOSIZE -bor [WallpaperWin32]::SWP_NOMOVE -bor [WallpaperWin32]::SWP_NOACTIVATE)) | Out-Null
 [WallpaperWin32]::ShowWindow($ourWindow, [WallpaperWin32]::SW_SHOW) | Out-Null
 

@@ -74,7 +74,10 @@ function embedAsWallpaper(attempt = 1) {
 
 function createWindow(url) {
   const primary = screen.getPrimaryDisplay();
-  const { width, height } = primary.workAreaSize;
+  // Full display bounds, NOT workAreaSize: workArea excludes the taskbar, and
+  // with resizable:false that size gets pinned as the min/max, so embed.ps1's
+  // full-screen MoveWindow was clamped and left a strip of desktop uncovered.
+  const { width, height } = primary.size;
 
   win = new BrowserWindow({
     title: WINDOW_TITLE,
@@ -113,7 +116,7 @@ function createWindow(url) {
   // Re-embed if the display arrangement or resolution changes (unplugging a
   // monitor, DPI change) — otherwise the window detaches and floats.
   screen.on("display-metrics-changed", () => {
-    const p = screen.getPrimaryDisplay().workAreaSize;
+    const p = screen.getPrimaryDisplay().size;
     if (win) win.setBounds({ x: 0, y: 0, width: p.width, height: p.height });
     setTimeout(() => embedAsWallpaper(), 300);
   });
