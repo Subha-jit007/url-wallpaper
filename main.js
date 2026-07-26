@@ -48,6 +48,52 @@ function saveConfig(cfg) {
 let win = null;
 let tray = null;
 let reloadTimer = null;
+let autoScrollTimer = null;
+let autoScrollDir = 1;
+
+// An embedded wallpaper gets NO input: once the window is parented under
+// Progman/WorkerW the icon layer owns every click and wheel event, so a
+// scroll-driven site would sit on its hero frame forever. Drive it from here.
+// Real mouseWheel input events (not window.scrollTo) so smooth-scroll libs
+// like Lenis and GSAP ScrollTrigger react exactly as they do to a real wheel.
+function startAutoScroll(cfg) {
+  if (autoScrollTimer) clearInterval(autoScrollTimer);
+  if (cfg.autoScroll === false) return;
+
+  const step = cfg.autoScrollSpeed || 2; // px per tick @ ~30fps
+  let sinceCheck = 0;
+
+  autoScrollTimer = setInterval(async () => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.sendInputEvent({
+      type: "mouseWheel",
+      x: 10,
+      y: 10,
+      deltaX: 0,
+      deltaY: -step * autoScrollDir,
+      canScroll: true,
+    });
+
+    // Every ~1s, ping-pong at the ends instead of jumping back to the top,
+    // which would hard-cut every scroll animation on the page.
+    if (++sinceCheck < 30) return;
+    sinceCheck = 0;
+    try {
+      const atEnd = await win.webContents.executeJavaScript(
+        "(() => { const d=document.documentElement;" +
+          " const y=window.scrollY||d.scrollTop||0;" +
+          " const max=(d.scrollHeight||0)-window.innerHeight;" +
+          " if (max <= 0) return 0;" +
+          " if (y >= max - 4) return 1; if (y <= 4) return -1; return 0; })()",
+        true
+      );
+      if (atEnd === 1) autoScrollDir = -1;
+      else if (atEnd === -1) autoScrollDir = 1;
+    } catch {
+      /* page navigating or not ready — keep scrolling, retry next tick */
+    }
+  }, 33);
+}
 
 function embedAsWallpaper(attempt = 1) {
   const MAX_ATTEMPTS = 4;
@@ -111,6 +157,10 @@ function createWindow(url) {
 
   win.webContents.on("did-finish-load", () => {
     setTimeout(() => embedAsWallpaper(), 500);
+    // Restart from the top on every (re)load so a reload can't leave the
+    // ping-pong stuck driving against an end it already reached.
+    autoScrollDir = 1;
+    setTimeout(() => startAutoScroll(loadConfig()), 1500);
   });
 
   // Re-embed if the display arrangement or resolution changes (unplugging a
@@ -168,6 +218,18 @@ function buildTray() {
     {
       label: "Re-attach to desktop",
       click: () => embedAsWallpaper(),
+    },
+    {
+      label: "Auto-scroll",
+      type: "checkbox",
+      checked: cfg.autoScroll !== false,
+      click: (item) => {
+        const c = loadConfig();
+        c.autoScroll = item.checked;
+        saveConfig(c);
+        if (item.checked) startAutoScroll(c);
+        else if (autoScrollTimer) clearInterval(autoScrollTimer);
+      },
     },
     { type: "separator" },
     {
