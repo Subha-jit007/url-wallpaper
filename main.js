@@ -50,6 +50,51 @@ let tray = null;
 let reloadTimer = null;
 let autoScrollTimer = null;
 let autoScrollDir = 1;
+let inputHook = null;
+
+// Manual scrolling: input-hook.ps1 watches for wheel events over the desktop
+// and prints "<delta> <x> <y>"; we replay each one into the page. This is what
+// makes the wallpaper feel like a real page again -- the icon layer swallows
+// the wheel, so without this the only way to move the page is autoScroll.
+function startInputForwarding() {
+  if (inputHook) return;
+  const script = path.join(__dirname, "input-hook.ps1");
+  inputHook = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+    { windowsHide: true }
+  );
+
+  let buf = "";
+  inputHook.stdout.on("data", (chunk) => {
+    buf += chunk.toString();
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop();
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t || t === "READY") continue;
+      const [delta, x, y] = t.split(" ").map(Number);
+      if (!Number.isFinite(delta) || !win || win.isDestroyed()) continue;
+      // A wheel notch is +/-120 and Electron's deltaY uses the same sign
+      // convention, so the delta forwards as-is and one notch of the real
+      // wheel moves the page exactly as far as it would in a browser.
+      win.webContents.sendInputEvent({
+        type: "mouseWheel",
+        x: Number.isFinite(x) ? x : 10,
+        y: Number.isFinite(y) ? y : 10,
+        deltaX: 0,
+        deltaY: delta,
+        canScroll: true,
+      });
+    }
+  });
+
+  inputHook.stderr.on("data", (d) => console.error("input-hook:", d.toString().trim()));
+  inputHook.on("exit", (code) => {
+    console.error("input-hook exited", code);
+    inputHook = null;
+  });
+}
 
 // An embedded wallpaper gets NO input: once the window is parented under
 // Progman/WorkerW the icon layer owns every click and wheel event, so a
@@ -58,7 +103,9 @@ let autoScrollDir = 1;
 // like Lenis and GSAP ScrollTrigger react exactly as they do to a real wheel.
 function startAutoScroll(cfg) {
   if (autoScrollTimer) clearInterval(autoScrollTimer);
-  if (cfg.autoScroll === false) return;
+  // Opt-IN. Manual wheel forwarding is the default way to move the page;
+  // auto-scroll is the "leave it running as ambient motion" mode.
+  if (cfg.autoScroll !== true) return;
 
   const step = cfg.autoScrollSpeed || 2; // px per tick @ ~30fps
   let sinceCheck = 0;
@@ -222,7 +269,7 @@ function buildTray() {
     {
       label: "Auto-scroll",
       type: "checkbox",
-      checked: cfg.autoScroll !== false,
+      checked: cfg.autoScroll === true,
       click: (item) => {
         const c = loadConfig();
         c.autoScroll = item.checked;
@@ -280,6 +327,7 @@ app.whenReady().then(() => {
     saveConfig(cfg);
   }
   createWindow(cfg.url);
+  startInputForwarding();
   buildTray();
   scheduleReload(cfg.reloadMinutes || 0);
 
@@ -289,6 +337,12 @@ app.whenReady().then(() => {
       args: [__dirname, `--url=${cfg.url}`],
     });
   }
+});
+
+app.on("will-quit", () => {
+  // The hook helper is a detached powershell process; without this it would
+  // outlive the app and keep a global mouse hook installed for nothing.
+  if (inputHook) inputHook.kill();
 });
 
 app.on("window-all-closed", () => {
