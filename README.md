@@ -82,6 +82,49 @@ The Electron window title is pinned to `url-wallpaper-host` (the loaded page's
 find the window every time. A single-instance lock stops duplicate hosts, and
 the embed retries a few times to survive slow logins.
 
+## Wallpaper vanished? Run the doctor
+
+```
+powershell -ExecutionPolicy Bypass -File doctor.ps1
+```
+
+Only **one** app can own the desktop wallpaper layer. Every disappearance so far
+has been another live-wallpaper app grabbing that layer first at login, not a
+bug in the embed. `doctor.ps1` lists the squatters, shows which autostart
+entries will re-take the layer at next boot, and confirms whether we are
+actually embedded.
+
+To evict them, and to stop them coming back at boot:
+
+```
+powershell -ExecutionPolicy Bypass -File doctor.ps1 -Fix -RemoveAutostart
+```
+
+`-RemoveAutostart` prints each `HKCU\...\CurrentVersion\Run` value before
+deleting it, so you can re-add it later if you change your mind.
+
+Known squatters:
+
+- **Lively Wallpaper** — auto-starts at login and typically wins the race by
+  ~10 seconds. Kill order matters: `Lively.Watchdog` first, then
+  `Lively.Player.WebView2`, then `Lively` (the watchdog respawns the player).
+- **Wallpaper Engine** — same conflict.
+- **`url-wallpaper.exe` from a `bin\Debug` path** — the parked C#/WebView2
+  rewrite of this tool (branch `csharp-webview2-rewrite`). A stale Run entry
+  can keep launching it alongside the Electron host.
+
+**Two things that look like failure but aren't:**
+
+- `FindWindow` returning 0 for `url-wallpaper-host`. Once embedded, the host is
+  a *child* of `Progman`, and `FindWindow` only walks top-level windows.
+  Enumerate `Progman`'s children instead (what `doctor.ps1` does).
+- Running `embed.ps1` by hand and getting `could not find window`. That is the
+  same top-level-only lookup — the message means *already embedded*.
+
+The embed also retries a few times after launch, so a check run immediately
+after starting the app can report "not embedded" and then be fine a second
+later. Re-run the doctor before concluding anything.
+
 ## Limitations
 
 - Windows only (the whole trick is Win32-specific).
